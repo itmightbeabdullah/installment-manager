@@ -15,7 +15,7 @@ IM.config = {
   /* Apps Script Web App URL (deployed from apps-script/Code.gs).
      Leave empty to run fully offline on local storage; paste the URL here
      — or in Settings — to sync with Google Sheets. */
-  apiEndpoint: '',
+  apiEndpoint: 'https://script.google.com/macros/s/AKfycbwSFDs8m-0PM9hUDLtkGl-Flgdzy2aufdN5P44Goi2lW6Kktm3inaHXtDc66yqb-vk2/exec',
 
   /* Markup percentages offered by the home-screen calculator. */
   markupOptions: [20, 25, 30, 35, 40],
