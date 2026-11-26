@@ -288,14 +288,29 @@ IM.auth = {
     card.appendChild(IM.ui.el('label', 'field', '<span class="field-label">' + IM.ui.esc(IM.t('yourName')) + '</span>'));
     card.lastChild.appendChild(sel);
     card.appendChild(IM.ui.el('label', 'field', '<span class="field-label">' + IM.ui.esc(IM.t('enterPin')) + '</span><input class="input" id="li-pin" type="password" inputmode="numeric" maxlength="4">'));
+    /* Inline error, shown on the card itself and kept visible until the
+       user tries again. The old 3-second toast at the bottom of the
+       screen was easy to miss — on a phone it hides behind the
+       keyboard — so a failed login must say so here, in plain sight. */
+    var err = IM.ui.el('p', 'login-error', '');
+    err.id = 'li-error';
+    err.setAttribute('role', 'alert');
+    err.hidden = true;
+    card.appendChild(err);
+    var pinInput = document.getElementById('li-pin');
+    function showErr(msg) { err.textContent = msg; err.hidden = false; }
+    function clearErr() { err.hidden = true; err.textContent = ''; }
+    pinInput.addEventListener('input', clearErr);
+    sel.addEventListener('change', clearErr);
     var btn = IM.ui.el('button', 'btn btn-primary btn-block', IM.ui.esc(IM.t('login')));
     btn.addEventListener('click', function () {
       var name = sel.value;
-      var pin = document.getElementById('li-pin').value.trim();
-      if (!name || !pin) { IM.ui.toast(IM.t('enterPin')); return; }
+      var pin = pinInput.value.trim();
+      clearErr();
+      if (!name || !pin) { showErr(IM.t('enterPin')); return; }
       IM.api.login(name, pin).then(function (res) {
         if (res && res.ok) { IM.auth.login(res.user, res.token); IM.ui.toast(IM.t('saved')); }
-        else IM.ui.toast(IM.t('loginFailed'));
+        else showErr(IM.t('loginFailed'));
       });
     });
     card.appendChild(btn);
