@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0B7A4B">
+  <meta name="description" content="Installment Manager — customers, installments, stock, expenses & cash in one place. Works offline.">
+  <title>Installment Manager</title>
+  <link rel="manifest" href="manifest.json">
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+  <!-- Phone top bar: brand + three-dot menu. (Laptop uses the sidebar.) -->
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark">IM</span>
+      <span class="brand-text"><strong id="app-name">Installment Manager</strong><small id="app-tagline"></small></span>
+    </div>
+    <span id="sync-badge" class="sync-badge warn"></span>
+    <button id="menu-btn" class="menu-btn" aria-label="Menu">⋮</button>
+  </header>
+
+  <!-- Phone ⋮ menu: all sections, rendered from config.js -->
+  <nav id="mobile-menu" class="mobile-menu" aria-label="Sections"></nav>
+
+  <!-- Login strip, directly below the top bar (phone). -->
+  <div id="login-strip" class="login-strip"></div>
+
+  <div class="layout">
+    <!-- Laptop / desktop sidebar navigation -->
+    <aside class="sidebar">
+      <div class="brand">
+        <span class="brand-mark">IM</span>
+        <span class="brand-text"><strong>Installment Manager</strong><small id="app-tagline-side">Installments, stock, expenses &amp; cash</small></span>
+      </div>
+      <nav id="sidebar-nav" class="sidebar-nav" aria-label="Sections"></nav>
+      <div id="sidebar-user" class="sidebar-user"></div>
+    </aside>
+
+    <main class="main">
+      <h1 id="page-title" class="page-title"></h1>
+      <div id="view" class="view"></div>
+    </main>
+  </div>
+
+  <div id="toasts" class="toasts" aria-live="polite"></div>
+
+  <!-- Load order matters: config → data layer → shared helpers → shell → sections -->
+  <script src="js/config.js"></script>
+  <script src="js/api.js"></script>
+  <script src="js/listsection.js"></script>
+  <script src="js/app.js"></script>
+  <script src="js/dashboard.js"></script>
+  <script src="js/customers.js"></script>
+  <script src="js/calculator.js"></script>
+  <script src="js/payments.js"></script>
+  <script src="js/pending.js"></script>
+  <script src="js/stock.js"></script>
+  <script src="js/expenses.js"></script>
+  <script src="js/cash.js"></script>
+  <script src="js/team.js"></script>
+  <script src="js/settings.js"></script>
+</body>
+</html>

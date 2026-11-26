@@ -1,0 +1,306 @@
+/* ============================================================================
+   Installment Manager — app.js
+   App shell: session + login, language, navigation (sidebar on laptop,
+   ⋮ menu + login strip on phone) and the section router.
+   Sections are rendered by their own modules in js/*.js — this file only
+   decides WHICH section shows and WHO may see it (roles in config.js).
+   ========================================================================== */
+window.IM = window.IM || {};
+
+IM.state = {
+  user: null,          /* { id, name, role, pin } */
+  lang: localStorage.getItem('im_lang') || 'en',
+  section: 'dashboard'
+};
+
+IM.users = {
+  key: 'im_users_v1',
+  all: function () {
+    try { return JSON.parse(localStorage.getItem(this.key)) || []; } catch (e) { return []; }
+  },
+  save: function (list) { localStorage.setItem(this.key, JSON.stringify(list)); },
+  add: function (u) {
+    var list = this.all();
+    u.id = IM.api.uid();
+    list.push(u);
+    this.save(list);
+    return u;
+  },
+  remove: function (id) {
+    this.save(this.all().filter(function (u) { return u.id !== id; }));
+  },
+  setActive: function (id, active) {
+    var list = this.all();
+    list.forEach(function (u) { if (u.id === id) u.active = active; });
+    this.save(list);
+  }
+};
+
+/* ---- i18n -------------------------------------------------------------- */
+IM.t = function (key) {
+  var dict = IM.config.i18n[IM.state.lang] || IM.config.i18n.en;
+  return dict[key] || IM.config.i18n.en[key] || key;
+};
+IM.L = function (labelObj) {
+  if (!labelObj) return '';
+  return labelObj[IM.state.lang] || labelObj.en || '';
+};
+
+/* ---- small UI helpers (shared by every module) -------------------------- */
+IM.ui = {
+  el: function (tag, cls, html) {
+    var n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (html !== undefined && html !== null) n.innerHTML = html;
+    return n;
+  },
+  icon: function (svg) {
+    return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" ' +
+      'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + svg + '</svg>';
+  },
+  money: function (n) {
+    n = Number(n) || 0;
+    return IM.config.currency + ' ' + n.toLocaleString('en-PK');
+  },
+  today: function () { return new Date().toISOString().slice(0, 10); },
+  esc: function (s) {
+    return String(s === undefined || s === null ? '' : s)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  },
+  toast: function (msg) {
+    var box = document.getElementById('toasts');
+    var t = IM.ui.el('div', 'toast', IM.ui.esc(msg));
+    box.appendChild(t);
+    setTimeout(function () { t.classList.add('show'); }, 10);
+    setTimeout(function () { t.classList.remove('show'); setTimeout(function () { t.remove(); }, 300); }, 3200);
+  },
+  empty: function (title, hint) {
+    var d = IM.ui.el('div', 'empty');
+    d.appendChild(IM.ui.el('div', 'empty-title', IM.ui.esc(title)));
+    if (hint) d.appendChild(IM.ui.el('div', 'empty-hint', IM.ui.esc(hint)));
+    return d;
+  },
+  /* One generic form renderer — driven by a field list from config.js.
+     Returns { form, values() }. No section hand-writes the same inputs. */
+  form: function (fields, initial) {
+    initial = initial || {};
+    var form = IM.ui.el('form', 'form');
+    fields.forEach(function (f) {
+      if (f.computed) return; /* computed columns are shown, never typed */
+      var wrap = IM.ui.el('label', 'field');
+      wrap.appendChild(IM.ui.el('span', 'field-label', IM.ui.esc(IM.L(f.label)) + (f.required ? ' *' : '')));
+      var input;
+      if (f.type === 'select') {
+        input = IM.ui.el('select', 'input');
+        f.options.forEach(function (o) {
+          var opt = IM.ui.el('option', '', IM.ui.esc(o));
+          opt.value = o;
+          input.appendChild(opt);
+        });
+      } else {
+        input = IM.ui.el('input', 'input');
+        input.type = f.type === 'number' ? 'number' : (f.type === 'date' ? 'date' : (f.type === 'tel' ? 'tel' : 'text'));
+        if (f.type === 'number') { input.min = '0'; input.step = 'any'; }
+      }
+      input.name = f.key;
+      if (f.required) input.required = true;
+      if (initial[f.key] !== undefined && initial[f.key] !== null && initial[f.key] !== '') input.value = initial[f.key];
+      wrap.appendChild(input);
+      form.appendChild(wrap);
+    });
+    return {
+      form: form,
+      values: function () {
+        var out = {};
+        fields.forEach(function (f) {
+          if (f.computed) return;
+          var inp = form.elements[f.key];
+          if (!inp) return;
+          out[f.key] = f.type === 'number' ? (inp.value === '' ? 0 : Number(inp.value)) : inp.value;
+        });
+        return out;
+      }
+    };
+  },
+  refreshSyncBadge: function () {
+    var b = document.getElementById('sync-badge');
+    if (!b) return;
+    var n = IM.api.outboxCount();
+    if (!IM.api.endpoint()) { b.textContent = IM.t('notConfigured'); b.className = 'sync-badge warn'; }
+    else if (!IM.api.isOnline()) { b.textContent = IM.t('offline'); b.className = 'sync-badge warn'; }
+    else if (n > 0) { b.textContent = n + ' ' + IM.t('queued'); b.className = 'sync-badge warn'; }
+    else { b.textContent = IM.t('synced'); b.className = 'sync-badge ok'; }
+  },
+  rerender: function () { IM.nav.go(IM.state.section, true); }
+};
+
+/* ---- roles -------------------------------------------------------------- */
+IM.canSee = function (sectionId) {
+  if (!IM.state.user) return sectionId === 'dashboard' || sectionId === 'calculator' || sectionId === 'settings';
+  var role = IM.config.roles[IM.state.user.role];
+  return role && role.sections.indexOf(sectionId) !== -1;
+};
+IM.isAdmin = function () { return IM.state.user && IM.state.user.role === 'admin'; };
+
+/* ---- navigation + router ------------------------------------------------- */
+IM.nav = {
+  go: function (sectionId, soft) {
+    if (!IM.canSee(sectionId)) sectionId = 'dashboard';
+    IM.state.section = sectionId;
+    var view = document.getElementById('view');
+    view.classList.remove('anim');
+    void view.offsetWidth; /* restart the transition */
+    view.innerHTML = '';
+    var mod = IM.modules[sectionId];
+    if (mod && mod.render) mod.render(view);
+    view.classList.add('anim');
+    document.querySelectorAll('.nav-item').forEach(function (n) {
+      n.classList.toggle('active', n.dataset.section === sectionId);
+    });
+    var title = IM.config.sections.find(function (s) { return s.id === sectionId; });
+    var h = document.getElementById('page-title');
+    if (h && title) h.textContent = IM.L(title.label);
+    document.getElementById('mobile-menu').classList.remove('open');
+    window.scrollTo({ top: 0 });
+  },
+
+  build: function () {
+    var items = IM.config.sections.filter(function (s) { return IM.canSee(s.id); });
+    var side = document.getElementById('sidebar-nav');
+    var mob = document.getElementById('mobile-menu');
+    side.innerHTML = ''; mob.innerHTML = '';
+    mob.appendChild(IM.ui.el('div', 'menu-heading', IM.ui.esc(IM.t('allSections'))));
+    items.forEach(function (s) {
+      [side, mob].forEach(function (parent) {
+        var b = IM.ui.el('button', 'nav-item');
+        b.dataset.section = s.id;
+        b.innerHTML = '<span class="nav-ico">' + IM.ui.icon(s.icon) + '</span><span>' + IM.ui.esc(IM.L(s.label)) + '</span>';
+        b.addEventListener('click', function () { IM.nav.go(s.id); });
+        parent.appendChild(b);
+      });
+    });
+    IM.ui.refreshSyncBadge();
+  },
+
+  renderUserBlocks: function () {
+    var u = IM.state.user;
+    var html = u
+      ? '<div class="user-chip"><span class="avatar">' + IM.ui.esc(u.name.charAt(0).toUpperCase()) + '</span>' +
+        '<span class="user-meta"><strong>' + IM.ui.esc(u.name) + '</strong><small>' +
+        IM.ui.esc(IM.L(IM.config.roles[u.role].label)) + '</small></span>' +
+        '<button class="btn btn-ghost btn-sm" id="logout-btn">' + IM.ui.esc(IM.t('logout')) + '</button></div>'
+      : '<button class="btn btn-primary btn-block" id="login-btn">' + IM.ui.esc(IM.t('login')) + '</button>';
+    var strip = document.getElementById('login-strip');
+    var side = document.getElementById('sidebar-user');
+    strip.innerHTML = html;
+    side.innerHTML = html;
+    [strip, side].forEach(function (parent) {
+      var lo = parent.querySelector('#logout-btn');
+      if (lo) lo.addEventListener('click', IM.auth.logout);
+      var li = parent.querySelector('#login-btn');
+      if (li) li.addEventListener('click', IM.auth.showLogin);
+    });
+  }
+};
+
+/* ---- auth ---------------------------------------------------------------- */
+IM.auth = {
+  sessionKey: 'im_session_v1',
+  current: function () {
+    try { return JSON.parse(localStorage.getItem(this.sessionKey)); } catch (e) { return null; }
+  },
+  login: function (user) {
+    IM.state.user = user;
+    localStorage.setItem(this.sessionKey, JSON.stringify(user));
+    IM.nav.build();
+    IM.nav.renderUserBlocks();
+    IM.nav.go('dashboard');
+  },
+  logout: function () {
+    IM.state.user = null;
+    localStorage.removeItem(IM.auth.sessionKey);
+    IM.nav.build();
+    IM.nav.renderUserBlocks();
+    IM.nav.go('dashboard');
+  },
+  showLogin: function () {
+    var users = IM.users.all().filter(function (u) { return u.active !== false; });
+    var view = document.getElementById('view');
+    view.classList.remove('anim'); void view.offsetWidth;
+    view.innerHTML = '';
+    var card = IM.ui.el('div', 'card login-card');
+    if (!users.length) {
+      /* First run — create the first admin. Admins are set up first. */
+      card.appendChild(IM.ui.el('h2', '', IM.ui.esc(IM.t('setupAdminTitle'))));
+      card.appendChild(IM.ui.el('p', 'muted', IM.ui.esc(IM.t('setupAdminHint'))));
+      var f = IM.ui.el('div', 'form');
+      f.appendChild(IM.ui.el('label', 'field', '<span class="field-label">' + IM.ui.esc(IM.t('yourName')) + ' *</span><input class="input" id="su-name" required>'));
+      f.appendChild(IM.ui.el('label', 'field', '<span class="field-label">' + IM.ui.esc(IM.t('pin4')) + ' *</span><input class="input" id="su-pin" type="password" inputmode="numeric" maxlength="4" pattern="[0-9]{4}" required>'));
+      var btn = IM.ui.el('button', 'btn btn-primary btn-block', IM.ui.esc(IM.t('createAdmin')));
+      btn.addEventListener('click', function () {
+        var name = document.getElementById('su-name').value.trim();
+        var pin = document.getElementById('su-pin').value.trim();
+        if (!name || !/^\d{4}$/.test(pin)) { IM.ui.toast(IM.t('enterPin')); return; }
+        var u = IM.users.add({ name: name, pin: pin, role: 'admin', active: true });
+        IM.auth.login(u);
+        IM.ui.toast(IM.t('saved'));
+      });
+      f.appendChild(btn);
+      card.appendChild(f);
+    } else {
+      card.appendChild(IM.ui.el('h2', '', IM.ui.esc(IM.t('loginTitle'))));
+      var sel = IM.ui.el('select', 'input');
+      users.forEach(function (u) {
+        var o = IM.ui.el('option', '', IM.ui.esc(u.name + ' — ' + IM.L(IM.config.roles[u.role].label)));
+        o.value = u.id;
+        sel.appendChild(o);
+      });
+      card.appendChild(IM.ui.el('label', 'field', '<span class="field-label">' + IM.ui.esc(IM.t('yourName')) + '</span>'));
+      card.lastChild.appendChild(sel);
+      card.appendChild(IM.ui.el('label', 'field', '<span class="field-label">' + IM.ui.esc(IM.t('enterPin')) + '</span><input class="input" id="li-pin" type="password" inputmode="numeric" maxlength="4">'));
+      var btn2 = IM.ui.el('button', 'btn btn-primary btn-block', IM.ui.esc(IM.t('login')));
+      btn2.addEventListener('click', function () {
+        var id = sel.value;
+        var pin = document.getElementById('li-pin').value.trim();
+        var u = users.find(function (x) { return x.id === id; });
+        if (u && u.pin === pin) { IM.auth.login(u); IM.ui.toast(IM.t('saved')); }
+        else IM.ui.toast(IM.t('enterPin'));
+      });
+      card.appendChild(btn2);
+    }
+    view.appendChild(card);
+    view.classList.add('anim');
+  }
+};
+
+/* ---- boot ---------------------------------------------------------------- */
+IM.init = function () {
+  document.documentElement.lang = IM.state.lang;
+  document.documentElement.dir = IM.state.lang === 'ur' ? 'rtl' : 'ltr';
+  document.getElementById('app-name').textContent = IM.config.appName;
+  document.getElementById('app-tagline').textContent = IM.t('tagline');
+  IM.state.user = IM.auth.current();
+  if (IM.state.user) {
+    /* refresh the session against the stored user list */
+    var fresh = IM.users.all().find(function (u) { return u.id === IM.state.user.id; });
+    if (!fresh || fresh.active === false) IM.state.user = null;
+    else IM.state.user = fresh;
+  }
+  IM.nav.build();
+  IM.nav.renderUserBlocks();
+  IM.nav.go('dashboard');
+  /* onclick (not addEventListener) so re-init after a language switch
+     never binds the toggle twice. */
+  document.getElementById('menu-btn').onclick = function () {
+    document.getElementById('mobile-menu').classList.toggle('open');
+  };
+  window.addEventListener('online', function () { IM.ui.refreshSyncBadge(); IM.api.syncOutbox(); });
+  window.addEventListener('offline', function () { IM.ui.refreshSyncBadge(); });
+  IM.ui.refreshSyncBadge();
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('sw.js').catch(function () { /* offline cache optional */ });
+  }
+};
+
+document.addEventListener('DOMContentLoaded', IM.init);

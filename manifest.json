@@ -1,0 +1,1 @@
+{"background_color":"#ffffff","description":"Customers, installments, stock, expenses & cash in one place. Works offline.","display":"standalone","icons":[{"purpose":"any","sizes":"any","src":"icons/icon.svg","type":"image/svg+xml"}],"name":"Installment Manager","scope":"./","short_name":"Installments","start_url":"index.html","theme_color":"#0B7A4B"}
