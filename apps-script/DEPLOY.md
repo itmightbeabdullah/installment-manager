@@ -44,15 +44,37 @@ Takes about 5 minutes.
 ## What the bridge does
 
 One script, one generic handler (`handle()` in `Code.gs`): every request
-is `{ action, tab, id?, row? }`. Actions: `read`, `append`, `update`,
-`listPending`, `approve`, `reject`. `COLUMNS` at the top maps each of
-the 5 tabs (Customers / Stock / Expenses / Cash / Pending) to its sheet
+is `{ action, tab?, id?, row?, token? }`. Data actions: `read`, `append`, `update`,
+`listPending`, `approve`, `reject`. Login actions: `hasUsers`, `login`,
+`createFirstAdmin` (only while the Users tab is empty), `loginUsers`,
+`listUsers`, `addUser`, `updateUser`, `removeUser`, `logout`. `COLUMNS` at the top maps each of
+the 6 tabs (Customers / Stock / Expenses / Cash / Pending / Users) to its sheet
 headers — the Customers map is ID + the owner's exact 34 columns, in
 order, matching the sheet headers already in place. No per-tab code is
 duplicated. Writes are guarded by a script lock so two phones cannot
-clobber the same row. Staff approvals go through `approve`, which fills
+clobber the same row. Sessions are 30-day tokens kept in Script Properties;
+PINs are compared server-side and never returned to the app. Staff approvals go through `approve`, which fills
 the next empty Installment column, recomputes the derived fields, records
 the Cash movement, and deletes the Pending row — mirroring `js/api.js`.
+
+## Updating the bridge (v2 — server-side login)
+
+`Code.gs` now also handles login: the `Users` tab holds accounts, `login`
+checks the PIN server-side and returns a 30-day session token, and every
+data action (`read`, `append`, `update`, `approve`, `reject`) requires a
+valid token. To update a live deployment, do NOT create a new deployment
+(the URL would change). Instead:
+
+1. Open the existing project at <https://script.google.com> (project
+   "Installment Manager — Bridge").
+2. Replace `Code.gs` with the new contents from `apps-script/Code.gs`.
+3. **Deploy → Manage deployments** → click the pencil/edit icon on the
+   Web app deployment → **Version: New version** → **Deploy**. The
+   `/exec` URL stays exactly the same.
+4. Test in the browser address bar:
+   `<web-app-url>?action=hasUsers` → expected `{"ok":true,"hasUsers":true}`.
+   And `<web-app-url>?action=read&tab=Customers` without a token →
+   expected `{"ok":false,"error":"auth"}`.
 
 ## If the URL ever changes
 

@@ -8,32 +8,20 @@
 window.IM = window.IM || {};
 
 IM.state = {
-  user: null,          /* { id, name, role, pin } */
+  user: null,          /* { id, name, role } — from the server; no PIN here */
   lang: localStorage.getItem('im_lang') || 'en',
   section: 'dashboard'
 };
 
+/* Users live in the Sheet (Users tab) and are checked server-side.
+   This browser keeps NOTHING about users except its own session
+   (user + token, never a PIN). Old per-browser accounts are gone:
+   the seeded Sheet admin is the only way in. */
 IM.users = {
-  key: 'im_users_v1',
-  all: function () {
-    try { return JSON.parse(localStorage.getItem(this.key)) || []; } catch (e) { return []; }
-  },
-  save: function (list) { localStorage.setItem(this.key, JSON.stringify(list)); },
-  add: function (u) {
-    var list = this.all();
-    u.id = IM.api.uid();
-    list.push(u);
-    this.save(list);
-    return u;
-  },
-  remove: function (id) {
-    this.save(this.all().filter(function (u) { return u.id !== id; }));
-  },
-  setActive: function (id, active) {
-    var list = this.all();
-    list.forEach(function (u) { if (u.id === id) u.active = active; });
-    this.save(list);
-  }
+  list: function () { return IM.api.listUsers(); },
+  add: function (u) { return IM.api.addUser(u); },
+  remove: function (id) { return IM.api.removeUser(id); },
+  setActive: function (id, active) { return IM.api.updateUser({ id: id, active: active }); }
 };
 
 /* ---- i18n -------------------------------------------------------------- */
@@ -205,72 +193,120 @@ IM.nav = {
 };
 
 /* ---- auth ---------------------------------------------------------------- */
+/* Server-side login. The session stored here is { user, token } — the token
+   proves the login to the bridge; the PIN is never stored on this device.
+   Login needs the bridge (internet). An existing session keeps working
+   offline; its queued writes sync when back online. */
 IM.auth = {
   sessionKey: 'im_session_v1',
   current: function () {
     try { return JSON.parse(localStorage.getItem(this.sessionKey)); } catch (e) { return null; }
   },
-  login: function (user) {
+  token: function () {
+    var s = this.current();
+    return (s && s.token) || null;
+  },
+  login: function (user, token) {
     IM.state.user = user;
-    localStorage.setItem(this.sessionKey, JSON.stringify(user));
+    localStorage.setItem(this.sessionKey, JSON.stringify({ user: user, token: token }));
     IM.nav.build();
     IM.nav.renderUserBlocks();
     IM.nav.go('dashboard');
   },
   logout: function () {
+    IM.api.serverLogout && IM.api.serverLogout(); /* invalidate the token */
     IM.state.user = null;
     localStorage.removeItem(IM.auth.sessionKey);
     IM.nav.build();
     IM.nav.renderUserBlocks();
     IM.nav.go('dashboard');
   },
+  /* The bridge rejected our token (expired / logged out elsewhere).
+     Drop the dead session and ask for a fresh login. Idempotent — a
+     second call while already logged out does nothing. */
+  sessionExpired: function () {
+    if (!this.current()) return;
+    localStorage.removeItem(this.sessionKey);
+    IM.state.user = null;
+    IM.nav.build();
+    IM.nav.renderUserBlocks();
+    IM.ui.toast(IM.t('sessionExpired'));
+    IM.auth.showLogin();
+  },
   showLogin: function () {
-    var users = IM.users.all().filter(function (u) { return u.active !== false; });
     var view = document.getElementById('view');
     view.classList.remove('anim'); void view.offsetWidth;
     view.innerHTML = '';
     var card = IM.ui.el('div', 'card login-card');
-    if (!users.length) {
-      /* First run — create the first admin. Admins are set up first. */
-      card.appendChild(IM.ui.el('h2', '', IM.ui.esc(IM.t('setupAdminTitle'))));
-      card.appendChild(IM.ui.el('p', 'muted', IM.ui.esc(IM.t('setupAdminHint'))));
-      var f = IM.ui.el('div', 'form');
-      f.appendChild(IM.ui.el('label', 'field', '<span class="field-label">' + IM.ui.esc(IM.t('yourName')) + ' *</span><input class="input" id="su-name" required>'));
-      f.appendChild(IM.ui.el('label', 'field', '<span class="field-label">' + IM.ui.esc(IM.t('pin4')) + ' *</span><input class="input" id="su-pin" type="password" inputmode="numeric" maxlength="4" pattern="[0-9]{4}" required>'));
-      var btn = IM.ui.el('button', 'btn btn-primary btn-block', IM.ui.esc(IM.t('createAdmin')));
-      btn.addEventListener('click', function () {
-        var name = document.getElementById('su-name').value.trim();
-        var pin = document.getElementById('su-pin').value.trim();
-        if (!name || !/^\d{4}$/.test(pin)) { IM.ui.toast(IM.t('enterPin')); return; }
-        var u = IM.users.add({ name: name, pin: pin, role: 'admin', active: true });
-        IM.auth.login(u);
-        IM.ui.toast(IM.t('saved'));
-      });
-      f.appendChild(btn);
-      card.appendChild(f);
-    } else {
-      card.appendChild(IM.ui.el('h2', '', IM.ui.esc(IM.t('loginTitle'))));
-      var sel = IM.ui.el('select', 'input');
-      users.forEach(function (u) {
-        var o = IM.ui.el('option', '', IM.ui.esc(u.name + ' — ' + IM.L(IM.config.roles[u.role].label)));
-        o.value = u.id;
-        sel.appendChild(o);
-      });
-      card.appendChild(IM.ui.el('label', 'field', '<span class="field-label">' + IM.ui.esc(IM.t('yourName')) + '</span>'));
-      card.lastChild.appendChild(sel);
-      card.appendChild(IM.ui.el('label', 'field', '<span class="field-label">' + IM.ui.esc(IM.t('enterPin')) + '</span><input class="input" id="li-pin" type="password" inputmode="numeric" maxlength="4">'));
-      var btn2 = IM.ui.el('button', 'btn btn-primary btn-block', IM.ui.esc(IM.t('login')));
-      btn2.addEventListener('click', function () {
-        var id = sel.value;
-        var pin = document.getElementById('li-pin').value.trim();
-        var u = users.find(function (x) { return x.id === id; });
-        if (u && u.pin === pin) { IM.auth.login(u); IM.ui.toast(IM.t('saved')); }
-        else IM.ui.toast(IM.t('enterPin'));
-      });
-      card.appendChild(btn2);
-    }
     view.appendChild(card);
     view.classList.add('anim');
+    if (!IM.api.endpoint() || !IM.api.isOnline()) {
+      /* Login is server-side, so it cannot happen offline. */
+      card.appendChild(IM.ui.el('h2', '', IM.ui.esc(IM.t('loginTitle'))));
+      card.appendChild(IM.ui.el('p', 'muted', IM.ui.esc(IM.t('needInternet'))));
+      return;
+    }
+    IM.api.hasUsers().then(function (res) {
+      if (!res || !res.ok) {
+        /* The bridge is unreachable, or still the old version without
+           the login actions — say so plainly instead of a blank card. */
+        card.appendChild(IM.ui.el('h2', '', IM.ui.esc(IM.t('loginTitle'))));
+        card.appendChild(IM.ui.el('p', 'muted', IM.ui.esc(IM.t('bridgeOutdated'))));
+        var retry = IM.ui.el('button', 'btn btn-primary btn-block', IM.ui.esc(IM.t('syncNow')));
+        retry.addEventListener('click', function () { IM.auth.showLogin(); });
+        card.appendChild(retry);
+        return;
+      }
+      if (!res.hasUsers) IM.auth.showCreateAdmin(card);
+      else IM.auth.showLoginForm(card);
+    });
+  },
+  showCreateAdmin: function (card) {
+    /* First run — create the first admin. Only works while the Users
+       tab is empty; the bridge enforces that server-side. */
+    card.appendChild(IM.ui.el('h2', '', IM.ui.esc(IM.t('setupAdminTitle'))));
+    card.appendChild(IM.ui.el('p', 'muted', IM.ui.esc(IM.t('setupAdminHint'))));
+    var f = IM.ui.el('div', 'form');
+    f.appendChild(IM.ui.el('label', 'field', '<span class="field-label">' + IM.ui.esc(IM.t('yourName')) + ' *</span><input class="input" id="su-name" required>'));
+    f.appendChild(IM.ui.el('label', 'field', '<span class="field-label">' + IM.ui.esc(IM.t('pin4')) + ' *</span><input class="input" id="su-pin" type="password" inputmode="numeric" maxlength="4" pattern="[0-9]{4}" required>'));
+    var btn = IM.ui.el('button', 'btn btn-primary btn-block', IM.ui.esc(IM.t('createAdmin')));
+    btn.addEventListener('click', function () {
+      var name = document.getElementById('su-name').value.trim();
+      var pin = document.getElementById('su-pin').value.trim();
+      if (!name || !/^\d{4}$/.test(pin)) { IM.ui.toast(IM.t('enterPin')); return; }
+      IM.api.createFirstAdmin(name, pin).then(function (res) {
+        if (res && res.ok) { IM.auth.login(res.user, res.token); IM.ui.toast(IM.t('saved')); }
+        else IM.ui.toast(IM.t('loginFailed'));
+      });
+    });
+    f.appendChild(btn);
+    card.appendChild(f);
+  },
+  showLoginForm: function (card) {
+    card.appendChild(IM.ui.el('h2', '', IM.ui.esc(IM.t('loginTitle'))));
+    var sel = IM.ui.el('select', 'input');
+    card.appendChild(IM.ui.el('label', 'field', '<span class="field-label">' + IM.ui.esc(IM.t('yourName')) + '</span>'));
+    card.lastChild.appendChild(sel);
+    card.appendChild(IM.ui.el('label', 'field', '<span class="field-label">' + IM.ui.esc(IM.t('enterPin')) + '</span><input class="input" id="li-pin" type="password" inputmode="numeric" maxlength="4">'));
+    var btn = IM.ui.el('button', 'btn btn-primary btn-block', IM.ui.esc(IM.t('login')));
+    btn.addEventListener('click', function () {
+      var name = sel.value;
+      var pin = document.getElementById('li-pin').value.trim();
+      if (!name || !pin) { IM.ui.toast(IM.t('enterPin')); return; }
+      IM.api.login(name, pin).then(function (res) {
+        if (res && res.ok) { IM.auth.login(res.user, res.token); IM.ui.toast(IM.t('saved')); }
+        else IM.ui.toast(IM.t('loginFailed'));
+      });
+    });
+    card.appendChild(btn);
+    IM.api.loginUsers().then(function (res) {
+      var users = (res && res.ok && res.users) || [];
+      users.forEach(function (u) {
+        var o = IM.ui.el('option', '', IM.ui.esc(u.name + ' — ' + IM.L(IM.config.roles[u.role].label)));
+        o.value = u.name;
+        sel.appendChild(o);
+      });
+    });
   }
 };
 
@@ -282,10 +318,13 @@ IM.init = function () {
   document.getElementById('app-tagline').textContent = IM.t('tagline');
   IM.state.user = IM.auth.current();
   if (IM.state.user) {
-    /* refresh the session against the stored user list */
-    var fresh = IM.users.all().find(function (u) { return u.id === IM.state.user.id; });
-    if (!fresh || fresh.active === false) IM.state.user = null;
-    else IM.state.user = fresh;
+    /* Sessions are server-issued now: a stored session is trusted until
+       the bridge rejects its token (then sessionExpired bounces to
+       login). A session without a token is from the old per-browser
+       login — ignore it and log in again through the Sheet. */
+    var s = IM.state.user;
+    IM.state.user = (s.user && s.token) ? s.user : null;
+    if (!IM.state.user) localStorage.removeItem(IM.auth.sessionKey);
   }
   IM.nav.build();
   IM.nav.renderUserBlocks();

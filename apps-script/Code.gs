@@ -10,13 +10,15 @@
  *  2. Set SPREADSHEET_ID below to the "Installment Manager — Database"
  *     spreadsheet ID (the long part of its URL).
  *  3. Deploy > New deployment > Web app > Execute as: Me,
- *     Who has access: Anyone (the app sends no secrets; the sheet itself
- *     stays private to the owner's Google account).
+ *     Who has access: Anyone. Login is server-side (Users tab): the app
+ *     sends a session token with every call, and PINs are never returned.
+ *     The sheet itself stays private to the owner's Google account.
  *  4. Paste the /exec URL into the app's Settings (or js/config.js).
  *
  * SHEET LAYOUT: every tab starts with an ID column (column A) so rows can
  * be updated reliably. The Customers tab then keeps the owner's exact
- * 34 columns, in order, in columns B–AJ.
+ * 34 columns, in order, in columns B–AJ. The Users tab holds logins
+ * (ID, Name, PIN, Role, Active); PINs are compared server-side only.
  */
 
 var SPREADSHEET_ID = '1OCZ0RJqhuAOwZwRgWrqvo1yYuWnkg1OBXBAVIVraqh0';
@@ -63,6 +65,12 @@ var COLUMNS = {
   Pending: [
     ['id', 'ID'], ['targetTab', 'Target Tab'], ['by', 'By'],
     ['at', 'At'], ['status', 'Status'], ['payload', 'Payload (JSON)']
+  ],
+  /* Users: login lives here, not in any browser. PINs are NEVER returned
+     to the front end — login compares server-side and returns a token. */
+  Users: [
+    ['id', 'ID'], ['name', 'Name'], ['pin', 'PIN'],
+    ['role', 'Role'], ['active', 'Active']
   ]
 };
 
@@ -80,7 +88,20 @@ function handle(req) {
     lock.waitLock(10000);
     var action = req.action || 'read';
     var out;
-    if (action === 'read') out = readTab(req.tab);
+    /* Public auth actions — no token yet (this is how a token is earned). */
+    if (action === 'hasUsers') out = hasUsers();
+    else if (action === 'login') out = login(req.name, req.pin);
+    else if (action === 'createFirstAdmin') out = createFirstAdmin(req.name, req.pin);
+    else if (action === 'loginUsers') out = loginUsers();
+    /* Admin-only user management — needs a valid admin token. */
+    else if (action === 'listUsers') out = authAdmin(req, listUsers);
+    else if (action === 'addUser') out = authAdmin(req, function () { return addUser(req); });
+    else if (action === 'updateUser') out = authAdmin(req, function () { return updateUser(req); });
+    else if (action === 'removeUser') out = authAdmin(req, function () { return deleteById('Users', req.id); });
+    else if (action === 'logout') out = logout(req.token);
+    /* Every data action needs a valid session token (any role). */
+    else if (!requireAuth(req)) out = { ok: false, error: 'auth' };
+    else if (action === 'read') out = readTab(req.tab);
     else if (action === 'append') out = appendRow(req.tab, req.row);
     else if (action === 'update') out = updateRow(req.tab, req.id, req.row);
     else if (action === 'listPending') out = readTab('Pending');
@@ -98,6 +119,136 @@ function handle(req) {
 function json(obj) {
   return ContentService.createTextOutput(JSON.stringify(obj))
     .setMimeType(ContentService.MimeType.JSON);
+}
+
+/* ---- server-side login ---------------------------------------------------- */
+/* Sessions live in Script Properties (token -> {id, name, role, exp}).
+   The browser keeps only its token; the PIN never leaves this script. */
+
+var SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000; /* 30 days */
+
+function isActive(u) {
+  return u.active !== false && String(u.active).toLowerCase() !== 'false' && u.active !== '';
+}
+
+function publicUser(u) {
+  return { id: u.id, name: u.name, role: u.role, active: isActive(u) };
+}
+
+function newToken() {
+  return Utilities.getUuid() + '-' + Math.random().toString(36).slice(2, 10);
+}
+
+function saveSession(user) {
+  var token = newToken();
+  PropertiesService.getScriptProperties().setProperty(
+    'sess_' + token,
+    JSON.stringify({ id: user.id, name: user.name, role: user.role, exp: Date.now() + SESSION_TTL_MS }));
+  return token;
+}
+
+function getSession(token) {
+  if (!token) return null;
+  var props = PropertiesService.getScriptProperties();
+  var raw = props.getProperty('sess_' + token);
+  if (!raw) return null;
+  try {
+    var s = JSON.parse(raw);
+    if (!s || s.exp < Date.now()) { props.deleteProperty('sess_' + token); return null; }
+    return s;
+  } catch (e) { return null; }
+}
+
+/* The session behind a request, or null. Data actions call this. */
+function requireAuth(req) { return getSession(req.token); }
+
+function requireAdmin(req) {
+  var s = getSession(req.token);
+  return (s && s.role === 'admin') ? s : null;
+}
+
+/* Run an admin-only function, or return the generic auth error. */
+function authAdmin(req, fn) {
+  if (!requireAdmin(req)) return { ok: false, error: 'auth' };
+  return fn();
+}
+
+function hasUsers() {
+  return { ok: true, hasUsers: rowsToObjects('Users').length > 0 };
+}
+
+/* Names shown on the login dropdown. Public by design: no PINs, no ids. */
+function loginUsers() {
+  var names = rowsToObjects('Users')
+    .filter(function (u) { return isActive(u); })
+    .map(function (u) { return { name: u.name, role: u.role }; });
+  return { ok: true, users: names };
+}
+
+/* Name match is case-insensitive; the PIN must match exactly. */
+function login(name, pin) {
+  if (!name || pin === undefined || pin === null || String(pin).trim() === '') {
+    return { ok: false, error: 'invalid login' };
+  }
+  var want = String(name).trim().toLowerCase();
+  var rows = rowsToObjects('Users');
+  for (var i = 0; i < rows.length; i++) {
+    var u = rows[i];
+    if (String(u.name).trim().toLowerCase() === want &&
+        String(u.pin) === String(pin).trim() && isActive(u)) {
+      var user = { id: u.id, name: u.name, role: u.role };
+      return { ok: true, user: user, token: saveSession(user) };
+    }
+  }
+  return { ok: false, error: 'invalid login' };
+}
+
+/* Bootstrap only: works when the Users tab is completely empty, and only
+   then. Once an admin exists, no stranger can create one from any browser. */
+function createFirstAdmin(name, pin) {
+  if (!name || !/^\d{4}$/.test(String(pin || ''))) return { ok: false, error: 'invalid admin' };
+  if (rowsToObjects('Users').length > 0) return { ok: false, error: 'users exist' };
+  var user = {
+    id: 'id-' + new Date().getTime().toString(36),
+    name: String(name).trim(), pin: String(pin), role: 'admin', active: true
+  };
+  appendRow('Users', user);
+  var pub = { id: user.id, name: user.name, role: user.role };
+  return { ok: true, user: pub, token: saveSession(pub) };
+}
+
+function listUsers() {
+  return { ok: true, users: rowsToObjects('Users').map(publicUser) };
+}
+
+function addUser(req) {
+  if (!req.name || !/^\d{4}$/.test(String(req.pin || ''))) return { ok: false, error: 'invalid user' };
+  var role = (req.role === 'admin') ? 'admin' : 'staff';
+  var user = {
+    id: 'id-' + new Date().getTime().toString(36) + '-' + Math.random().toString(36).slice(2, 6),
+    name: String(req.name).trim(), pin: String(req.pin), role: role, active: true
+  };
+  appendRow('Users', user);
+  return { ok: true, user: publicUser(user) };
+}
+
+function updateUser(req) {
+  var found = findRowById('Users', req.id);
+  if (!found) return { ok: false, error: 'user not found' };
+  var patch = {};
+  if (req.pin !== undefined && req.pin !== '') {
+    if (!/^\d{4}$/.test(String(req.pin))) return { ok: false, error: 'invalid pin' };
+    patch.pin = String(req.pin);
+  }
+  if (req.role === 'admin' || req.role === 'staff') patch.role = req.role;
+  if (req.active !== undefined) patch.active = req.active ? true : false;
+  updateRow('Users', req.id, patch);
+  return { ok: true, id: req.id };
+}
+
+function logout(token) {
+  if (token) PropertiesService.getScriptProperties().deleteProperty('sess_' + token);
+  return { ok: true };
 }
 
 /* ---- sheet helpers ------------------------------------------------------- */
@@ -154,7 +305,10 @@ function findRowById(tab, id) {
 
 function readTab(tab) {
   if (!COLUMNS[tab]) return { ok: false, error: 'unknown tab: ' + tab };
-  return { ok: true, tab: tab, rows: rowsToObjects(tab) };
+  var rows = rowsToObjects(tab);
+  /* PINs never leave the script — even for a logged-in admin. */
+  if (tab === 'Users') rows = rows.map(publicUser);
+  return { ok: true, tab: tab, rows: rows };
 }
 
 function appendRow(tab, row) {

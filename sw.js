@@ -2,7 +2,7 @@
    Service worker: caches the app shell so the app opens offline (PWA).
    Data is never cached here — it lives in localStorage and syncs to the
    Sheet through the Apps Script bridge when back online. */
-var CACHE = 'installment-manager-v1';
+var CACHE = 'installment-manager-v2'; /* bump on every shell change so phones fetch the new code */
 var FILES = [
   './',
   'index.html',

@@ -46,19 +46,49 @@ IM.api = (function () {
 
   function isOnline() { return navigator.onLine !== false; }
 
+  /* The session token from the last server-side login (stored with the
+     session in localStorage by IM.auth). No PIN is ever kept here. */
+  function token() {
+    try {
+      var s = JSON.parse(localStorage.getItem('im_session_v1'));
+      return (s && s.token) || null;
+    } catch (e) { return null; }
+  }
+
   /* One bridge call. Apps Script web apps need text/plain to avoid a
-     CORS preflight. Returns parsed JSON or { ok:false, error }. */
+     CORS preflight. Returns parsed JSON or { ok:false, error }.
+     The session token rides along automatically; if the bridge rejects
+     it ('auth'), the stored session is dead — bounce to login. */
   function bridge(req) {
     var url = endpoint();
     if (!url) return Promise.resolve({ ok: false, error: 'no-endpoint' });
+    var sent = token();
+    var body = Object.assign({}, req);
+    if (sent) body.token = sent;
     return fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body: JSON.stringify(req)
+      body: JSON.stringify(body)
     })
       .then(function (r) { return r.json(); })
+      .then(function (res) {
+        if (res && !res.ok && res.error === 'auth' && sent &&
+            IM.auth && IM.auth.sessionExpired) IM.auth.sessionExpired();
+        return res;
+      })
       .catch(function (e) { return { ok: false, error: String(e && e.message || e) }; });
   }
+
+  /* ---- server-side login (Users tab) ---------------------------------- */
+  function hasUsers() { return bridge({ action: 'hasUsers' }); }
+  function loginUsers() { return bridge({ action: 'loginUsers' }); }
+  function login(name, pin) { return bridge({ action: 'login', name: name, pin: pin }); }
+  function createFirstAdmin(name, pin) { return bridge({ action: 'createFirstAdmin', name: name, pin: pin }); }
+  function listUsers() { return bridge({ action: 'listUsers' }); }
+  function addUser(u) { return bridge({ action: 'addUser', name: u.name, pin: u.pin, role: u.role }); }
+  function updateUser(patch) { return bridge({ action: 'updateUser', id: patch.id, pin: patch.pin, role: patch.role, active: patch.active }); }
+  function removeUser(id) { return bridge({ action: 'removeUser', id: id }); }
+  function serverLogout() { return bridge({ action: 'logout' }); }
 
   function queueOp(op) {
     var q = loadOutbox();
@@ -197,17 +227,27 @@ IM.api = (function () {
   }
 
   /* ---- offline queue ---------------------------------------------------- */
+  /* Sends queued ops in order. Ops that succeed are dropped; on the first
+     failure (bad/expired token, network error) the rest stay queued, so
+     nothing is ever lost — a rejected token just waits for a fresh login. */
   function syncOutbox() {
     var q = loadOutbox();
     if (!endpoint() || !isOnline() || !q.length) return Promise.resolve(q.length);
+    var done = 0, failed = false;
     var chain = Promise.resolve();
     q.forEach(function (op) {
-      chain = chain.then(function () { return bridge(opToRequest(op)); });
+      chain = chain.then(function () {
+        if (failed) return;
+        return bridge(opToRequest(op)).then(function (res) {
+          if (res && res.ok) done++;
+          else failed = true;
+        });
+      });
     });
     return chain.then(function () {
-      saveOutbox([]);
+      if (done > 0) saveOutbox(q.slice(done));
       IM.ui && IM.ui.refreshSyncBadge && IM.ui.refreshSyncBadge();
-      return 0;
+      return loadOutbox().length;
     });
   }
 
@@ -242,7 +282,11 @@ IM.api = (function () {
     approve: approve, reject: reject,
     applyPending: applyPending, findCustomer: findCustomer, nextInstallmentSlot: nextInstallmentSlot,
     syncOutbox: syncOutbox, outboxCount: outboxCount,
-    endpoint: endpoint, isOnline: isOnline,
+    endpoint: endpoint, isOnline: isOnline, token: token,
+    hasUsers: hasUsers, loginUsers: loginUsers, login: login,
+    createFirstAdmin: createFirstAdmin, listUsers: listUsers,
+    addUser: addUser, updateUser: updateUser, removeUser: removeUser,
+    serverLogout: serverLogout,
     exportAll: exportAll, importAll: importAll, clearAll: clearAll,
     data: function () { return cache; },
     uid: uid
